@@ -2,6 +2,13 @@
 import fs from "node:fs"
 import path from "node:path"
 import crypto from "node:crypto"
+import { InlineKeyboard } from "grammy"
+
+import {
+  createAppointmentRequest,
+  approveAppointmentRequest,
+  rejectAppointmentRequest
+} from "./appointment-store.js"
 
 const DATA_DIR = path.join(process.cwd(), "data")
 const DATA_FILE = path.join(DATA_DIR, "people.enc")
@@ -61,9 +68,36 @@ function savePeople(people) {
   fs.renameSync(temporary, DATA_FILE)
 }
 
+// ترسل الموعد إلى المسؤول وتنتظر موافقته
+export async function sendAppointmentForApproval(bot, chatId, personId, appointment) {
+  const request = createAppointmentRequest(personId, appointment)
+
+  const keyboard = new InlineKeyboard()
+    .text("✅ الموافقة", `approve:${request.id}`)
+    .text("❌ رفض", `reject:${request.id}`)
+
+  await bot.api.sendMessage(
+    chatId,
+    [
+      "📅 تم العثور على موعد بصمات!",
+      `📍 المركز: ${request.office}`,
+      `🗓 التاريخ: ${request.date}`,
+      `🕒 الساعة: ${request.time}`,
+      "",
+      `رقم الطلب: ${request.id}`,
+      "",
+      "هل توافق على متابعة الحجز؟"
+    ].join("\n"),
+    { reply_markup: keyboard }
+  )
+
+  return request
+}
+
 export function registerCommands(bot) {
   bot.command("start", async (ctx) => {
     if (!isAdmin(ctx)) return ctx.reply("No autorizado.")
+
     await ctx.reply(
       "Bienvenido al asistente de citas TIE.\n\n" +
       "/add - Añadir persona\n" +
@@ -76,6 +110,7 @@ export function registerCommands(bot) {
 
   bot.command("help", async (ctx) => {
     if (!isAdmin(ctx)) return
+
     await ctx.reply(
       "Comandos disponibles:\n" +
       "/add - Registrar una persona\n" +
@@ -132,6 +167,78 @@ export function registerCommands(bot) {
       await ctx.reply("Registro eliminado.")
     } catch {
       await ctx.reply("No se pudo eliminar el registro.")
+    }
+  })
+
+  // زر الموافقة
+  bot.callbackQuery(/^approve:([a-f0-9]+)$/i, async (ctx) => {
+    if (!isAdmin(ctx)) {
+      return ctx.answerCallbackQuery({
+        text: "No autorizado."
+      })
+    }
+
+    try {
+      const id = ctx.match[1]
+      const request = approveAppointmentRequest(id)
+
+      if (!request) {
+        return ctx.answerCallbackQuery({
+          text: "Este pedido ya fue procesado o no existe."
+        })
+      }
+
+      await ctx.answerCallbackQuery({
+        text: "تم تسجيل موافقتك."
+      })
+
+      await ctx.editMessageText(
+        [
+          "✅ تمت الموافقة على الموعد.",
+          `المركز: ${request.office}`,
+          `التاريخ: ${request.date}`,
+          `الساعة: ${request.time}`,
+          "",
+          "حالة الطلب: تمت الموافقة.",
+          "لم يتم الحجز الحكومي بعد."
+        ].join("\n")
+      )
+    } catch {
+      await ctx.answerCallbackQuery({
+        text: "حدث خطأ أثناء حفظ الموافقة."
+      })
+    }
+  })
+
+  // زر الرفض
+  bot.callbackQuery(/^reject:([a-f0-9]+)$/i, async (ctx) => {
+    if (!isAdmin(ctx)) {
+      return ctx.answerCallbackQuery({
+        text: "No autorizado."
+      })
+    }
+
+    try {
+      const id = ctx.match[1]
+      const rejected = rejectAppointmentRequest(id)
+
+      if (!rejected) {
+        return ctx.answerCallbackQuery({
+          text: "Este pedido ya fue procesado o no existe."
+        })
+      }
+
+      await ctx.answerCallbackQuery({
+        text: "تم رفض الموعد."
+      })
+
+      await ctx.editMessageText(
+        "❌ تم رفض الموعد.\nلن تتم متابعة هذا الطلب."
+      )
+    } catch {
+      await ctx.answerCallbackQuery({
+        text: "حدث خطأ أثناء حفظ الرفض."
+      })
     }
   })
 
