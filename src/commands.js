@@ -20,22 +20,27 @@ function isAdmin(ctx) {
 
 function getKey() {
   const value = process.env.DATA_ENCRYPTION_KEY || ""
+
   if (!/^[a-f0-9]{64}$/i.test(value)) {
     throw new Error("Invalid DATA_ENCRYPTION_KEY")
   }
+
   return Buffer.from(value, "hex")
 }
 
 function readPeople() {
   fs.mkdirSync(DATA_DIR, { recursive: true })
+
   if (!fs.existsSync(DATA_FILE)) return []
 
   const saved = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"))
+
   const decipher = crypto.createDecipheriv(
     "aes-256-gcm",
     getKey(),
     Buffer.from(saved.iv, "hex")
   )
+
   decipher.setAuthTag(Buffer.from(saved.tag, "hex"))
 
   const decrypted = Buffer.concat([
@@ -50,7 +55,12 @@ function savePeople(people) {
   fs.mkdirSync(DATA_DIR, { recursive: true })
 
   const iv = crypto.randomBytes(12)
-  const cipher = crypto.createCipheriv("aes-256-gcm", getKey(), iv)
+
+  const cipher = crypto.createCipheriv(
+    "aes-256-gcm",
+    getKey(),
+    iv
+  )
 
   const encrypted = Buffer.concat([
     cipher.update(JSON.stringify(people), "utf8"),
@@ -64,12 +74,18 @@ function savePeople(people) {
   }
 
   const temporary = DATA_FILE + ".tmp"
+
   fs.writeFileSync(temporary, JSON.stringify(saved), { mode: 0o600 })
   fs.renameSync(temporary, DATA_FILE)
 }
 
-// ترسل الموعد إلى المسؤول وتنتظر موافقته
-export async function sendAppointmentForApproval(bot, chatId, personId, appointment) {
+// إرسال الموعد للمسؤول وانتظار موافقته
+export async function sendAppointmentForApproval(
+  bot,
+  chatId,
+  personId,
+  appointment
+) {
   const request = createAppointmentRequest(personId, appointment)
 
   const keyboard = new InlineKeyboard()
@@ -95,6 +111,8 @@ export async function sendAppointmentForApproval(bot, chatId, personId, appointm
 }
 
 export function registerCommands(bot) {
+
+  // البداية
   bot.command("start", async (ctx) => {
     if (!isAdmin(ctx)) return ctx.reply("No autorizado.")
 
@@ -108,6 +126,7 @@ export function registerCommands(bot) {
     )
   })
 
+  // المساعدة
   bot.command("help", async (ctx) => {
     if (!isAdmin(ctx)) return
 
@@ -120,40 +139,67 @@ export function registerCommands(bot) {
     )
   })
 
+  // تسجيل شخص جديد
   bot.command("add", async (ctx) => {
     if (!isAdmin(ctx)) return
-    states.set(ctx.from.id, { step: "name", person: {} })
-    await ctx.reply("Escribe el nombre completo de la persona:")
+
+    states.set(ctx.from.id, {
+      step: "name",
+      person: {}
+    })
+
+    await ctx.reply("Escribe el nombre:")
   })
 
+  // إلغاء التسجيل
   bot.command("cancel", async (ctx) => {
     if (!isAdmin(ctx)) return
+
     states.delete(ctx.from.id)
     await ctx.reply("Operación cancelada.")
   })
 
+  // عرض الأشخاص
   bot.command("list", async (ctx) => {
     if (!isAdmin(ctx)) return
 
     try {
       const people = readPeople()
-      if (!people.length) return ctx.reply("No hay personas registradas.")
 
-      const result = people.map((p, i) =>
-        `${i + 1}. ${p.name}\nID: ${p.id}\nTrámite: ${p.procedure}`
-      ).join("\n\n")
+      if (!people.length) {
+        return ctx.reply("No hay personas registradas.")
+      }
+
+      const result = people.map((p, i) => {
+        const fullName = [p.name, p.surname].filter(Boolean).join(" ")
+
+        return [
+          `${i + 1}. ${fullName || p.name || "Sin nombre"}`,
+          `ID: ${p.id}`,
+          `NIE: ${p.nie || p.document || "—"}`,
+          `Nacionalidad: ${p.nationality || "No registrada"}`,
+          `Trámite: ${p.procedure || "—"}`,
+          `Provincia: ${p.province || "—"}`
+        ].join("\n")
+      }).join("\n\n")
 
       await ctx.reply(result)
     } catch {
-      await ctx.reply("No se pudieron leer los datos. Revisa la clave de cifrado.")
+      await ctx.reply(
+        "No se pudieron leer los datos. Revisa la clave de cifrado."
+      )
     }
   })
 
+  // حذف شخص
   bot.command("delete", async (ctx) => {
     if (!isAdmin(ctx)) return
 
-    const id = ctx.match.trim()
-    if (!id) return ctx.reply("Uso: /delete ID")
+    const id = String(ctx.match || "").trim()
+
+    if (!id) {
+      return ctx.reply("Uso: /delete ID")
+    }
 
     try {
       const people = readPeople()
@@ -170,12 +216,10 @@ export function registerCommands(bot) {
     }
   })
 
-  // زر الموافقة
+  // الموافقة على الموعد
   bot.callbackQuery(/^approve:([a-f0-9]+)$/i, async (ctx) => {
     if (!isAdmin(ctx)) {
-      return ctx.answerCallbackQuery({
-        text: "No autorizado."
-      })
+      return ctx.answerCallbackQuery({ text: "No autorizado." })
     }
 
     try {
@@ -192,17 +236,16 @@ export function registerCommands(bot) {
         text: "تم تسجيل موافقتك."
       })
 
-      await ctx.editMessageText(
-        [
-          "✅ تمت الموافقة على الموعد.",
-          `المركز: ${request.office}`,
-          `التاريخ: ${request.date}`,
-          `الساعة: ${request.time}`,
-          "",
-          "حالة الطلب: تمت الموافقة.",
-          "لم يتم الحجز الحكومي بعد."
-        ].join("\n")
-      )
+      await ctx.editMessageText([
+        "✅ تمت الموافقة على الموعد.",
+        `المركز: ${request.office}`,
+        `التاريخ: ${request.date}`,
+        `الساعة: ${request.time}`,
+        "",
+        "حالة الطلب: تمت الموافقة.",
+        "لم يتم الحجز الحكومي بعد."
+      ].join("\n"))
+
     } catch {
       await ctx.answerCallbackQuery({
         text: "حدث خطأ أثناء حفظ الموافقة."
@@ -210,12 +253,10 @@ export function registerCommands(bot) {
     }
   })
 
-  // زر الرفض
+  // رفض الموعد
   bot.callbackQuery(/^reject:([a-f0-9]+)$/i, async (ctx) => {
     if (!isAdmin(ctx)) {
-      return ctx.answerCallbackQuery({
-        text: "No autorizado."
-      })
+      return ctx.answerCallbackQuery({ text: "No autorizado." })
     }
 
     try {
@@ -235,6 +276,7 @@ export function registerCommands(bot) {
       await ctx.editMessageText(
         "❌ تم رفض الموعد.\nلن تتم متابعة هذا الطلب."
       )
+
     } catch {
       await ctx.answerCallbackQuery({
         text: "حدث خطأ أثناء حفظ الرفض."
@@ -242,10 +284,12 @@ export function registerCommands(bot) {
     }
   })
 
+  // استقبال بيانات التسجيل
   bot.on("message:text", async (ctx) => {
     if (!isAdmin(ctx)) return
 
     const state = states.get(ctx.from.id)
+
     if (!state || ctx.message.text.startsWith("/")) return
 
     const answer = ctx.message.text.trim()
@@ -254,29 +298,55 @@ export function registerCommands(bot) {
       return ctx.reply("Respuesta no válida. Inténtalo de nuevo.")
     }
 
+    // الاسم
     if (state.step === "name") {
       state.person.name = answer
-      state.step = "document"
-      return ctx.reply("Escribe el NIE o número de pasaporte:")
+      state.step = "surname"
+
+      return ctx.reply("Escribe los apellidos:")
     }
 
-    if (state.step === "document") {
-      state.person.document = answer
+    // اللقب
+    if (state.step === "surname") {
+      state.person.surname = answer
+      state.step = "nie"
+
+      return ctx.reply("Escribe el número NIE:")
+    }
+
+    // NIE فقط، دون جواز سفر
+    if (state.step === "nie") {
+      state.person.nie = answer
+      state.step = "nationality"
+
+      return ctx.reply("Escribe la nacionalidad:")
+    }
+
+    // الجنسية
+    if (state.step === "nationality") {
+      state.person.nationality = answer
       state.step = "procedure"
-      return ctx.reply("Escribe el trámite (por ejemplo: Toma de huellas TIE):")
+
+      return ctx.reply(
+        "Escribe el trámite (por ejemplo: Toma de huellas TIE):"
+      )
     }
 
+    // نوع الإجراء
     if (state.step === "procedure") {
       state.person.procedure = answer
       state.step = "province"
+
       return ctx.reply("Escribe la provincia donde buscas cita:")
     }
 
+    // المقاطعة والحفظ
     if (state.step === "province") {
       state.person.province = answer
 
       try {
         const people = readPeople()
+
         const person = {
           id: crypto.randomUUID().slice(0, 8),
           ...state.person,
@@ -285,14 +355,22 @@ export function registerCommands(bot) {
 
         people.push(person)
         savePeople(people)
+
         states.delete(ctx.from.id)
 
         return ctx.reply(
-          `Persona registrada correctamente.\nNombre: ${person.name}\nID: ${person.id}\n\n` +
+          "Persona registrada correctamente.\n\n" +
+          `Nombre: ${person.name}\n` +
+          `Apellidos: ${person.surname}\n` +
+          `NIE: ${person.nie}\n` +
+          `Nacionalidad: ${person.nationality}\n` +
+          `ID: ${person.id}\n\n` +
           "Los datos se han guardado cifrados."
         )
+
       } catch {
         states.delete(ctx.from.id)
+
         return ctx.reply(
           "No se pudieron guardar los datos. Comprueba DATA_ENCRYPTION_KEY."
         )
