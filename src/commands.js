@@ -8,13 +8,14 @@ const DATA_FILE = path.join(DATA_DIR, "people.enc")
 const states = new Map()
 
 function isAdmin(ctx) {
-  return String(ctx.from?.id) === String(process.env.TELEGRAM_ADMIN_ID || "")
+  const adminId = process.env.TELEGRAM_ADMIN_ID
+  return Boolean(adminId) && String(ctx.from?.id) === String(adminId)
 }
 
 function getKey() {
   const value = process.env.DATA_ENCRYPTION_KEY || ""
   if (!/^[a-fA-F0-9]{64}$/.test(value)) {
-    throw new Error("DATA_ENCRYPTION_KEY must be 64 hexadecimal characters")
+    throw new Error("DATA_ENCRYPTION_KEY debe contener exactamente 64 caracteres hexadecimales")
   }
   return Buffer.from(value, "hex")
 }
@@ -22,10 +23,12 @@ function getKey() {
 function encrypt(data) {
   const iv = crypto.randomBytes(12)
   const cipher = crypto.createCipheriv("aes-256-gcm", getKey(), iv)
+
   const encrypted = Buffer.concat([
     cipher.update(JSON.stringify(data), "utf8"),
     cipher.final()
   ])
+
   return JSON.stringify({
     iv: iv.toString("hex"),
     tag: cipher.getAuthTag().toString("hex"),
@@ -35,16 +38,36 @@ function encrypt(data) {
 
 function decrypt(value) {
   const encrypted = JSON.parse(value)
+
+  if (
+    !encrypted ||
+    typeof encrypted.iv !== "string" ||
+    typeof encrypted.tag !== "string" ||
+    typeof encrypted.data !== "string"
+  ) {
+    throw new Error("El archivo de personas no tiene el formato de cifrado esperado")
+  }
+
   const decipher = crypto.createDecipheriv(
     "aes-256-gcm",
     getKey(),
     Buffer.from(encrypted.iv, "hex")
   )
+
   decipher.setAuthTag(Buffer.from(encrypted.tag, "hex"))
-  return JSON.parse(Buffer.concat([
+
+  const decrypted = Buffer.concat([
     decipher.update(Buffer.from(encrypted.data, "hex")),
     decipher.final()
-  ]).toString("utf8"))
+  ])
+
+  const people = JSON.parse(decrypted.toString("utf8"))
+
+  if (!Array.isArray(people)) {
+    throw new Error("Los datos descifrados no tienen el formato esperado")
+  }
+
+  return people
 }
 
 function readPeople() {
@@ -54,45 +77,97 @@ function readPeople() {
 
 function savePeople(people) {
   fs.mkdirSync(DATA_DIR, { recursive: true })
-  fs.writeFileSync(DATA_FILE, encrypt(people), "utf8")
+
+  const tempFile = `${DATA_FILE}.tmp`
+
+  fs.writeFileSync(tempFile, encrypt(people), {
+    encoding: "utf8",
+    mode: 0o600
+  })
+
+  fs.renameSync(tempFile, DATA_FILE)
+}
+
+function errorMessage(error) {
+  console.error("[registration] Error:", error)
 }
 
 export function registerCommands(bot) {
   bot.command("start", ctx =>
-    ctx.reply("مرحباً بك. استخدم /add لإضافة شخص جديد.")
+    ctx.reply("¡Bienvenido! Usa /add para registrar los datos de una persona.")
   )
 
   bot.command("help", ctx =>
-    ctx.reply("/add - تسجيل شخص\n/list - عرض الأشخاص\n/delete ID - حذف شخص\n/cancel - إلغاء التسجيل")
+    ctx.reply(
+      "/add - Registrar una persona\n" +
+      "/list - Ver las personas registradas (solo administrador)\n" +
+      "/delete ID - Eliminar una persona (solo administrador)\n" +
+      "/cancel - Cancelar el registro actual"
+    )
   )
 
   bot.command("add", ctx => {
     states.set(ctx.from.id, { step: "name", data: {} })
-    return ctx.reply("أدخل الاسم:")
+    return ctx.reply("Introduce el nombre:")
   })
 
   bot.command("cancel", ctx => {
     states.delete(ctx.from.id)
-    return ctx.reply("تم إلغاء التسجيل.")
+    return ctx.reply("Registro cancelado.")
   })
 
-  bot.command("list", ctx => {
-    if (!isAdmin(ctx)) return ctx.reply("غير مصرح لك.")
-    const people = readPeople()
-    if (!people.length) return ctx.reply("لا توجد بيانات.")
-    return ctx.reply(people.map(p =>
-      `ID: ${p.id}\nالاسم: ${p.name} ${p.surname}\nNIE: ${p.nie}\nالجنسية: ${p.nationality}`
-    ).join("\n\n"))
+  bot.command("list", async ctx => {
+    if (!isAdmin(ctx)) {
+      return ctx.reply("No tienes permiso para realizar esta acción.")
+    }
+
+    try {
+      const people = readPeople()
+
+      if (!people.length) {
+        return ctx.reply("No hay personas registradas.")
+      }
+
+      return ctx.reply(
+        people.map(person =>
+          `ID: ${person.id}\nNombre: ${person.name} ${person.surname}\nNIE: ${person.nie}\nNacionalidad: ${person.nationality}`
+        ).join("\n\n")
+      )
+    } catch (error) {
+      errorMessage(error)
+      return ctx.reply(
+        "No se pudieron leer los datos. No se ha modificado ni eliminado ningún archivo."
+      )
+    }
   })
 
-  bot.command("delete", ctx => {
-    if (!isAdmin(ctx)) return ctx.reply("غير مصرح لك.")
-    const id = ctx.match.trim()
-    const people = readPeople()
-    const updated = people.filter(p => p.id !== id)
-    if (updated.length === people.length) return ctx.reply("المعرف غير موجود.")
-    savePeople(updated)
-    return ctx.reply("تم الحذف.")
+  bot.command("delete", async ctx => {
+    if (!isAdmin(ctx)) {
+      return ctx.reply("No tienes permiso para realizar esta acción.")
+    }
+
+    const id = String(ctx.match || "").trim()
+
+    if (!id) {
+      return ctx.reply("Indica el ID. Ejemplo: /delete a1b2c3d4")
+    }
+
+    try {
+      const people = readPeople()
+      const updated = people.filter(person => person.id !== id)
+
+      if (updated.length === people.length) {
+        return ctx.reply("No se encontró ninguna persona con ese ID.")
+      }
+
+      savePeople(updated)
+      return ctx.reply("Persona eliminada correctamente.")
+    } catch (error) {
+      errorMessage(error)
+      return ctx.reply(
+        "No se pudo completar la eliminación. Los datos originales se han conservado."
+      )
+    }
   })
 
   bot.on("message:text", async ctx => {
@@ -100,35 +175,62 @@ export function registerCommands(bot) {
     if (!state) return
 
     const value = ctx.message.text.trim()
+
     if (!value || value.startsWith("/")) return
 
-    const prompts = {
-      name: ["surname", "أدخل اللقب:"],
-      surname: ["nie", "أدخل رقم NIE:"],
-      nie: ["nationality", "أدخل الجنسية:"],
-      nationality: ["done", ""]
+    if (state.step === "name") {
+      state.data.name = value
+      state.step = "surname"
+      return ctx.reply("Introduce los apellidos:")
     }
 
-    if (state.step === "done") return
+    if (state.step === "surname") {
+      state.data.surname = value
+      state.step = "nie"
+      return ctx.reply("Introduce el número de NIE:")
+    }
 
-    state.data[state.step] = value
+    if (state.step === "nie") {
+      state.data.nie = value.toUpperCase().replace(/\s+/g, "")
+      state.step = "nationality"
+      return ctx.reply("Introduce la nacionalidad:")
+    }
 
     if (state.step === "nationality") {
-      const people = readPeople()
-      const person = {
-        id: crypto.randomUUID().slice(0, 8),
-        ...state.data
-      }
-      people.push(person)
-      savePeople(people)
-      states.delete(ctx.from.id)
-      return ctx.reply(
-        `تم تسجيل الشخص بنجاح.\nالاسم: ${person.name} ${person.surname}\nNIE: ${person.nie}\nالجنسية: ${person.nationality}\nID: ${person.id}`
-      )
-    }
+      state.data.nationality = value
 
-    const [next, message] = prompts[state.step]
-    state.step = next
-    return ctx.reply(message)
+      try {
+        const people = readPeople()
+
+        const person = {
+          id: crypto.randomUUID().slice(0, 8),
+          name: state.data.name,
+          surname: state.data.surname,
+          nie: state.data.nie,
+          nationality: state.data.nationality,
+          createdAt: new Date().toISOString()
+        }
+
+        people.push(person)
+        savePeople(people)
+
+        states.delete(ctx.from.id)
+
+        return ctx.reply(
+          "Persona registrada correctamente.\n" +
+          `Nombre: ${person.name} ${person.surname}\n` +
+          `NIE: ${person.nie}\n` +
+          `Nacionalidad: ${person.nationality}\n` +
+          `ID: ${person.id}\n\n` +
+          "Los datos se han guardado cifrados."
+        )
+      } catch (error) {
+        errorMessage(error)
+
+        return ctx.reply(
+          "No se pudieron guardar los datos. El registro no se ha completado y el archivo existente no se ha sobrescrito. Contacta con el administrador antes de volver a intentarlo."
+        )
+      }
+    }
   })
 }
